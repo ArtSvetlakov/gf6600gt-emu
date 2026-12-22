@@ -4,6 +4,7 @@
 #include <cmath>
 #include <algorithm>
 
+
 typedef IDirect3D9* (WINAPI* Direct3DCreate9_t)(UINT SDKVersion);
 Direct3DCreate9_t OriginalDirect3DCreate9 = nullptr;
 HMODULE hOriginalD3D9 = nullptr;
@@ -41,23 +42,43 @@ void UpdateMsaaMultiplier(D3DMULTISAMPLE_TYPE msType) {
     else g_MsaaMultiplier = 3.2;
 }
 
-double MeasureSingleCoreSpeed() {
+LARGE_INTEGER g_SceneStartTick = { 0 };
+
+void UpdateDynamicCpuThrottle() {
+    static double smoothedRatio = -1.0;
     LARGE_INTEGER freq, start, now;
     QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&start);
+
+    double microTicks = 0.00005 * freq.QuadPart; // 50 микросекунд
     volatile double acc = 1.0001;
     volatile int hash = 0x12345678;
     long iterations = 0;
-    double testDurationTicks = 0.1 * freq.QuadPart;
+
+    QueryPerformanceCounter(&start);
     do {
-        for (int i = 0; i < 1000; ++i) {
+        for (int i = 0; i < 50; ++i) {
             acc = std::sin(acc) + 1.5;
             hash ^= (hash << 5) + i;
         }
         iterations++;
         QueryPerformanceCounter(&now);
-    } while ((now.QuadPart - start.QuadPart) < testDurationTicks);
-    return (double)iterations / 10.0;
+    } while ((now.QuadPart - start.QuadPart) < microTicks);
+
+    double currentScore = (double)iterations * 100.0;
+
+    double instantRatio = 0.0;
+    if (currentScore > g_CpuTargetScore) {
+        instantRatio = 1.0 - (g_CpuTargetScore / currentScore);
+        instantRatio = (std::min)(0.78, instantRatio);
+    }
+
+    if (smoothedRatio < 0.0) {
+        smoothedRatio = instantRatio;
+    } else {
+        smoothedRatio = (smoothedRatio * 0.95) + (instantRatio * 0.05);
+    }
+
+    g_ThrottleRatio = smoothedRatio;
 }
 
 DWORD WINAPI CpuStallerThread(LPVOID lpParam) {
@@ -152,18 +173,21 @@ public:
     HRESULT __stdcall GetRenderTarget(DWORD RenderTargetIndex, IDirect3DSurface9** ppRenderTarget) { return m_orig->GetRenderTarget(RenderTargetIndex, ppRenderTarget); }
     HRESULT __stdcall SetDepthStencilSurface(IDirect3DSurface9* pNewZStencil) { return m_orig->SetDepthStencilSurface(pNewZStencil); }
     HRESULT __stdcall GetDepthStencilSurface(IDirect3DSurface9** ppZStencilSurface) { return m_orig->GetDepthStencilSurface(ppZStencilSurface); }
-    HRESULT __stdcall BeginScene() { return m_orig->BeginScene(); }
-HRESULT __stdcall EndScene() {
+    HRESULT __stdcall BeginScene() {
+        QueryPerformanceCounter(&g_SceneStartTick);
+        return m_orig->BeginScene();
+    }
+
+    HRESULT __stdcall EndScene() {
+        UpdateDynamicCpuThrottle();
+
         if (!g_SoftwareVertexMode) {
-			if (g_MaxViewportPixelsInFrame > 0) {
-				g_ScreenPixels = g_MaxViewportPixelsInFrame;
-				g_MaxViewportPixelsInFrame = 0;
-				}
+            if (g_MaxViewportPixelsInFrame > 0) {
+                g_ScreenPixels = g_MaxViewportPixelsInFrame;
+                g_MaxViewportPixelsInFrame = 0;
+            }
             double resRatio = (double)g_ScreenPixels / 786432.0;
-            // Плавный штраф за разрешение (в 720p ~ 1.17, в 1080p ~ 2.8)
             double bandwidthMultiplier = (resRatio > 1.2) ? std::pow(resRatio, 1.15) : resRatio;
-            
-            // Умеренный множитель шейдеров (сбрасывается в конце кадра, чтобы не залипал)
             double shaderMultiplier = g_HasActivePixelShader ? 1.8 : 1.0;
 
             double afMultiplier = 1.0;
@@ -174,11 +198,19 @@ HRESULT __stdcall EndScene() {
             double fillratePenalty = 1.4 * bandwidthMultiplier * shaderMultiplier * g_MsaaMultiplier * afMultiplier;
             double geometryPenalty = g_TrianglesInFrame * g_PolygonDelayMs;
             double drawCallPenalty = g_DrawCallsInFrame * g_DrawCallDelayMs;
-
-            // Мягкий штраф за отражения и прозрачность
             double effectsPenalty = (g_RenderTargetSwitches * 0.08 * bandwidthMultiplier) + (g_AlphaBlendedDraws * 0.0015 * bandwidthMultiplier);
 
-            SpinWaitMs(g_BaseFrameDelayMs + fillratePenalty + geometryPenalty + drawCallPenalty + effectsPenalty);
+            double targetGpuDelayMs = g_BaseFrameDelayMs + fillratePenalty + geometryPenalty + drawCallPenalty + effectsPenalty;
+
+            LARGE_INTEGER freq, now;
+            QueryPerformanceFrequency(&freq);
+            QueryPerformanceCounter(&now);
+            double actualSceneMs = (double)(now.QuadPart - g_SceneStartTick.QuadPart) * 1000.0 / (double)freq.QuadPart;
+
+            double remainingDelay = targetGpuDelayMs - (actualSceneMs * 0.5);
+            if (remainingDelay > 0.0) {
+                SpinWaitMs(remainingDelay);
+            }
         }
 
         // Сбрасываем все счетчики и флаги для следующего кадра!
@@ -355,14 +387,8 @@ void SafeInit() {
     g_IsInitialized = true;
 
     SetProcessAffinityMask(GetCurrentProcess(), 1);
-    double myScore = MeasureSingleCoreSpeed();
-    if (myScore > g_CpuTargetScore) {
-        g_ThrottleRatio = 1.0 - (g_CpuTargetScore / myScore);
-        g_ThrottleRatio = (std::min)(0.78, g_ThrottleRatio);
-    }
-    if (g_ThrottleRatio > 0.01) {
-        CreateThread(NULL, 0, CpuStallerThread, NULL, 0, NULL);
-    }
+    UpdateDynamicCpuThrottle();
+    CreateThread(NULL, 0, CpuStallerThread, NULL, 0, NULL);
 }
 
 void EnsureOriginalDll() {
