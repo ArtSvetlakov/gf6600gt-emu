@@ -4,8 +4,16 @@ This wrapper for old x86 dx9 games emulates performance of my childhood PC: GeFo
 ## How to build:
 1) Download VS build tools
 2) run x86 Native Tools Command Prompt from project's folder
-3) compile with: cl /O2 /LD /MT d3d9.cpp /link /EXPORT:Direct3DCreate9 /EXPORT:Direct3DShaderValidatorCreate9 /EXPORT:D3DPERF_BeginEvent /EXPORT:D3DPERF_EndEvent /EXPORT:D3DPERF_GetStatus /EXPORT:D3DPERF_QueryRepeatFrame /EXPORT:D3DPERF_SetMarker /EXPORT:D3DPERF_SetOptions /EXPORT:D3DPERF_SetRegion /EXPORT:DebugSetLevel /EXPORT:DebugSetMute /OUT:d3d9.dll
+3) compile with:
+```cl /O2 /LD /MT d3d9.cpp /link /EXPORT:Direct3DCreate9 /EXPORT:Direct3DShaderValidatorCreate9 /EXPORT:D3DPERF_BeginEvent /EXPORT:D3DPERF_EndEvent /EXPORT:D3DPERF_GetStatus /EXPORT:D3DPERF_QueryRepeatFrame /EXPORT:D3DPERF_SetMarker /EXPORT:D3DPERF_SetOptions /EXPORT:D3DPERF_SetRegion /EXPORT:DebugSetLevel /EXPORT:DebugSetMute /OUT:d3d9.dll```
 
 ## How to use:
-Drag & drop d3d9.dll to game's folder near .exe and launch game.
+Drag & drop "d3d9.dll" to game's folder near .exe-file and launch game.
+
 And you will see (via monitoring software like MSI Afterburner) the FPS that this game would deliver on a similar PC; you will also see 100% load on a single thread (that’s normal :D).
+
+This wrapper was calibrated using 3DMark05 tests and verified in the following games:
+- Half-Life 2 (Steam-legacy branch)
+- TR: Underworld
+- Far Cry 1
+- Sledgehammer/Gear Grinder
