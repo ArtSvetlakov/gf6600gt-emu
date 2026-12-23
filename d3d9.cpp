@@ -34,6 +34,7 @@ double g_MsaaMultiplier        = 1.0;
 DWORD  g_MaxAnisotropy         = 1;
 
 volatile bool g_KeepStalling   = true;
+HANDLE g_StallerThread = nullptr;
 double g_ThrottleRatio         = 0.0;
 
 void UpdateMsaaMultiplier(D3DMULTISAMPLE_TYPE msType) {
@@ -412,10 +413,17 @@ void SafeInit() {
     if (g_IsInitialized) return;
     g_IsInitialized = true;
 
+    HMODULE hSelfPin = nullptr;
+    GetModuleHandleExA(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+        reinterpret_cast<LPCSTR>(&SafeInit),
+        &hSelfPin
+    );
+
     SetProcessAffinityMask(GetCurrentProcess(), 1);
-	InitHardwareSpoof(); // <-- Принудительно переводим PhysX на CPU и говорим игре что у нас старый атлон
+    InitHardwareSpoof();
     UpdateDynamicCpuThrottle();
-    CreateThread(NULL, 0, CpuStallerThread, NULL, 0, NULL);
+    g_StallerThread = CreateThread(NULL, 0, CpuStallerThread, NULL, 0, NULL);
 }
 
 void EnsureOriginalDll() {
@@ -462,6 +470,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         DisableThreadLibraryCalls(hModule);
     } else if (ul_reason_for_call == DLL_PROCESS_DETACH) {
         g_KeepStalling = false;
+        if (g_StallerThread) {
+            WaitForSingleObject(g_StallerThread, 50);
+            CloseHandle(g_StallerThread);
+            g_StallerThread = nullptr;
+        }
     }
     return TRUE;
 }
