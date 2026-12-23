@@ -29,7 +29,8 @@ This wrapper for old x86 dx9 games emulates performance of my childhood PC: GeFo
 [PHYSX] Загрузка PhysXDevice.dll: [OK] ЗАБЛОКИРОВАНО (Физика принудительно на CPU)
 [SYS]   Process Affinity Mask:   0x1 (1 = привязан к 1 ядру)
 ============================================================
-Press any key to continue . . .```
+Press any key to continue . . .
+```
 
 ## How to use:
 Drag & drop "d3d9.dll" to game's folder near .exe-file and launch game.
