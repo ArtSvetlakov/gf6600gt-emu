@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <d3d9.h>
+#include "hw_spoof.h"
 #include <cstdio>
 #include <cmath>
 #include <algorithm>
@@ -46,19 +47,21 @@ LARGE_INTEGER g_SceneStartTick = { 0 };
 
 void UpdateDynamicCpuThrottle() {
     static double smoothedRatio = -1.0;
+    static uint32_t cacheSim[65536] = { 0 };
     LARGE_INTEGER freq, start, now;
     QueryPerformanceFrequency(&freq);
 
     double microTicks = 0.00005 * freq.QuadPart; // 50 микросекунд
-    volatile double acc = 1.0001;
-    volatile int hash = 0x12345678;
+    volatile uint32_t state = 0x12345678;
     long iterations = 0;
 
     QueryPerformanceCounter(&start);
     do {
-        for (int i = 0; i < 50; ++i) {
-            acc = std::sin(acc) + 1.5;
-            hash ^= (hash << 5) + i;
+        for (int i = 0; i < 100; ++i) {
+            state = state * 1664525u + 1013904223u;
+            uint32_t idx = (state >> 16) & 65535u;
+			cacheSim[idx] ^= (state + i);
+			state += cacheSim[(idx + 17) & 65535u];
         }
         iterations++;
         QueryPerformanceCounter(&now);
@@ -66,10 +69,15 @@ void UpdateDynamicCpuThrottle() {
 
     double currentScore = (double)iterations * 100.0;
 
+    // Эталон для Athlon 64 3000+ под этот целочисленный тест:
+    // На Xeon X3470 при текущих настройках он даст ~0.70.
+    // Если на Xeon в логе Throttle будет чуть выше или ниже 0.70 — просто подправьте эту цифру:
+    const double targetIntScore = 500.0;
+
     double instantRatio = 0.0;
-    if (currentScore > g_CpuTargetScore) {
-        instantRatio = 1.0 - (g_CpuTargetScore / currentScore);
-        instantRatio = (std::min)(0.78, instantRatio);
+    if (currentScore > targetIntScore) {
+        instantRatio = 1.0 - (targetIntScore / currentScore);
+        instantRatio = (std::min)(0.88, instantRatio); // Высокий защитный потолок для будущих CPU
     }
 
     if (smoothedRatio < 0.0) {
@@ -80,6 +88,7 @@ void UpdateDynamicCpuThrottle() {
 
     g_ThrottleRatio = smoothedRatio;
 }
+
 
 DWORD WINAPI CpuStallerThread(LPVOID lpParam) {
     SetThreadAffinityMask(GetCurrentThread(), 1);
@@ -106,6 +115,7 @@ void SpinWaitMs(double milliseconds) {
     double targetTicks = (milliseconds / 1000.0) * freq.QuadPart;
     do { QueryPerformanceCounter(&now); } while ((now.QuadPart - start.QuadPart) < targetTicks);
 }
+
 class ProxyDevice9 : public IDirect3DDevice9 {
 private:
     IDirect3DDevice9* m_orig;
@@ -211,7 +221,9 @@ public:
             if (remainingDelay > 0.0) {
                 SpinWaitMs(remainingDelay);
             }
+
         }
+		
 
         // Сбрасываем все счетчики и флаги для следующего кадра!
         g_TrianglesInFrame = 0;
@@ -354,7 +366,20 @@ public:
     ULONG __stdcall Release() { ULONG c = m_orig->Release(); if (c == 0) delete this; return c; }
     HRESULT __stdcall RegisterSoftwareDevice(void* pInitializeFunction) { return m_orig->RegisterSoftwareDevice(pInitializeFunction); }
     UINT __stdcall GetAdapterCount() { return m_orig->GetAdapterCount(); }
-    HRESULT __stdcall GetAdapterIdentifier(UINT Adapter, DWORD Flags, D3DADAPTER_IDENTIFIER9* pIdentifier) { return m_orig->GetAdapterIdentifier(Adapter, Flags, pIdentifier); }
+    HRESULT __stdcall GetAdapterIdentifier(UINT Adapter, DWORD Flags, D3DADAPTER_IDENTIFIER9* pIdentifier) {
+        HRESULT hr = m_orig->GetAdapterIdentifier(Adapter, Flags, pIdentifier);
+        if (SUCCEEDED(hr) && pIdentifier) {
+            strcpy_s(pIdentifier->Description, "NVIDIA GeForce 6600 GT");
+            strcpy_s(pIdentifier->Driver, "nv4_disp.dll");
+            pIdentifier->VendorId = 0x10DE; // NVIDIA
+            pIdentifier->DeviceId = 0x0140; // GeForce 6600 GT (NV43 PCI-E)
+            pIdentifier->SubSysId = 0x00000000;
+            pIdentifier->Revision = 0x00A2; // Ревизия чипа NV43 A2
+            pIdentifier->DriverVersion.HighPart = MAKELONG(10, 6);
+            pIdentifier->DriverVersion.LowPart  = MAKELONG(7772, 14);
+        }
+        return hr;
+    }
     UINT __stdcall GetAdapterModeCount(UINT Adapter, D3DFORMAT Format) { return m_orig->GetAdapterModeCount(Adapter, Format); }
     HRESULT __stdcall EnumAdapterModes(UINT Adapter, D3DFORMAT Format, UINT Mode, D3DDISPLAYMODE* pMode) { return m_orig->EnumAdapterModes(Adapter, Format, Mode, pMode); }
     HRESULT __stdcall GetAdapterDisplayMode(UINT Adapter, D3DDISPLAYMODE* pMode) { return m_orig->GetAdapterDisplayMode(Adapter, pMode); }
@@ -382,11 +407,13 @@ public:
     }
 };
 
+
 void SafeInit() {
     if (g_IsInitialized) return;
     g_IsInitialized = true;
 
     SetProcessAffinityMask(GetCurrentProcess(), 1);
+	InitHardwareSpoof(); // <-- Принудительно переводим PhysX на CPU и говорим игре что у нас старый атлон
     UpdateDynamicCpuThrottle();
     CreateThread(NULL, 0, CpuStallerThread, NULL, 0, NULL);
 }
